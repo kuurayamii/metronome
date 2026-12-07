@@ -52,7 +52,7 @@ sesión de medios → `BpmLookupService` (BPM de metadatos) ──────�
 - El "no encontrado" solo se guarda en caché si ninguna consulta falló por red.
 - La API `audio-features` de Spotify ya no está disponible para apps nuevas; no la añadas.
 
-**Dependencias de plataforma**: `soundcard`, `sounddevice`, `winrt` y `dbus_fast` se importan dentro de funciones, nunca a nivel de módulo. Así el paquete y los tests se importan sin librerías de audio. Mantén ese patrón. `media/factory.py` elige SMTC, MPRIS o `NullProvider` según la plataforma. Las dependencias por SO se declaran con marcadores de entorno en `pyproject.toml`, no con extras.
+**Dependencias de plataforma**: `soundcard`, `sounddevice`, `winrt` y `dbus_fast` se importan dentro de funciones, nunca a nivel de módulo. Así el paquete y los tests se importan sin librerías de audio. Mantén ese patrón. `soundcard` se importa siempre con `capture._soundcard()`: en Windows inicializa COM al importarse y falla con `Error 0x100000001` si el hilo ya tenía COM, así que la primera importación se hace en un hilo nuevo. `media/factory.py` elige SMTC, MPRIS o `NullProvider` según la plataforma. Las dependencias por SO se declaran con marcadores de entorno en `pyproject.toml`, no con extras.
 
 Usa imports absolutos (`from metronome_bpm...`): PyInstaller ejecuta `__main__.py` como script.
 
