@@ -2,8 +2,13 @@
 
 Fuentes, por prioridad:
 1. Manual / tap tempo (si el usuario lo fija).
-2. BPM de metadatos (Deezer/GetSongBPM) de la canción actual.
+2. BPM de metadatos de la canción actual: guardado por el usuario, aprendido
+   antes del audio, o de Deezer/GetSongBPM.
 3. BPM estimado por el análisis del loopback.
+
+Aprendizaje: si las APIs no tienen el BPM de la canción, cuando el análisis
+lleva un rato estable se emite un ``LearnedBpm`` para que la app lo guarde en
+la biblioteca local; la próxima vez el BPM estará disponible desde el inicio.
 
 El análisis también aporta la **fase**: el instante de los beats, con el que
 se corrige suavemente el reloj (``BeatClock``).
@@ -24,6 +29,7 @@ from metronome_bpm.analysis.analyzer import AnalysisResult
 from metronome_bpm.analysis.tempo import fold_to_reference
 from metronome_bpm.control.pll import BeatClock, ClockState
 from metronome_bpm.lookup.base import LookupResult
+from metronome_bpm.lookup.library import SOURCE_LEARNED
 from metronome_bpm.media.base import NowPlaying
 
 MIN_BPM, MAX_BPM = 20.0, 300.0
@@ -37,6 +43,26 @@ SOURCE_TAP = "Tap tempo"
 MIN_PHASE_STRENGTH = 1.4
 #: Estimaciones consecutivas que contradicen a los metadatos antes de ignorarlos.
 DISAGREE_LIMIT = 6
+
+#: Estimaciones del análisis (una por segundo) necesarias para aprender un BPM.
+LEARN_MIN_SAMPLES = 20
+#: Se usan las últimas N estimaciones para decidir.
+LEARN_WINDOW = 30
+#: Confianza mínima de una estimación para contar en el aprendizaje.
+LEARN_MIN_CONFIDENCE = 0.4
+#: Fracción de estimaciones que deben quedar a ±LEARN_TOLERANCE de la mediana.
+LEARN_MIN_INLIERS = 0.8
+LEARN_TOLERANCE = 0.02
+
+
+@dataclass(frozen=True)
+class LearnedBpm:
+    """BPM aprendido del audio para una canción, listo para guardarse."""
+
+    key: tuple[str, str]
+    artist: str
+    title: str
+    bpm: float
 
 
 @dataclass(frozen=True)
@@ -57,6 +83,11 @@ class ControllerView:
     beats_per_bar: int
     phase_locked: bool
     multiplier: float = 1.0
+    #: Estimaciones acumuladas para aprender (0 si no se está aprendiendo).
+    learn_samples: int = 0
+    learn_needed: int = LEARN_MIN_SAMPLES
+    #: BPM aprendido en esta reproducción (``None`` si aún no).
+    learned_bpm: float | None = None
 
 
 @dataclass
@@ -67,6 +98,10 @@ class _Track:
     analysis: deque = field(default_factory=lambda: deque(maxlen=6))
     disagree: int = 0
     metadata_rejected: bool = False
+    learn_samples: list[float] = field(default_factory=list)
+    learned: float | None = None
+    #: El usuario olvidó el BPM de esta canción: no reaprender hasta que vuelva a sonar.
+    learning_disabled: bool = False
 
 
 class TempoController:
@@ -89,12 +124,19 @@ class TempoController:
         self._taps: list[float] = []
         self._bpm: float | None = None
         self._held_bpm: float | None = None
+        #: Último BPM del análisis usado, sin multiplicador (referencia de octava).
+        self._analysis_base: float | None = None
         self._source = SOURCE_NONE
         self._listeners: list[Callable[[ControllerView], None]] = []
+        self._learn_listeners: list[Callable[[LearnedBpm], None]] = []
 
     # ------------------------------------------------------------------ salida
     def add_listener(self, fn: Callable[[ControllerView], None]) -> None:
         self._listeners.append(fn)
+
+    def add_learn_listener(self, fn: Callable[[LearnedBpm], None]) -> None:
+        """``fn`` recibe cada BPM aprendido (para guardarlo en la biblioteca)."""
+        self._learn_listeners.append(fn)
 
     @property
     def bpm(self) -> float | None:
@@ -135,6 +177,8 @@ class TempoController:
             beats_per_bar=self.beats_per_bar,
             phase_locked=self.phase_locked,
             multiplier=self.multiplier,
+            learn_samples=len(self._track.learn_samples) if self._can_learn() else 0,
+            learned_bpm=self._track.learned,
         )
 
     def _notify(self) -> None:
@@ -151,6 +195,7 @@ class TempoController:
         if changed:
             self._track = _Track(key=key, metadata_pending=key is not None)
             self.multiplier = 1.0
+            self._analysis_base = None
             self.phase_locked = False
             if self.auto_follow and self.manual_source != SOURCE_MANUAL:
                 self.manual_bpm = None  # el tap tempo era para la canción anterior
@@ -179,6 +224,7 @@ class TempoController:
                 else:
                     track.disagree = 0
         self._recompute()
+        self._learn(res)
 
         follows_audio = self.auto_follow and self.manual_bpm is None
         if (
@@ -219,6 +265,37 @@ class TempoController:
         self.manual_source = SOURCE_MANUAL
         self._recompute()
 
+    def apply_saved_bpm(self, key: tuple[str, str] | None, result: LookupResult) -> None:
+        """El usuario guardó el BPM actual: pasa a ser el BPM de metadatos de la canción."""
+        if key != self._track.key:
+            return
+        track = self._track
+        track.metadata = result
+        track.metadata_pending = False
+        track.metadata_rejected = False
+        track.disagree = 0
+        self.multiplier = 1.0
+        self.manual_bpm = None
+        self.manual_source = SOURCE_MANUAL
+        self._recompute()
+
+    def reset_metadata(self) -> None:
+        """Olvida el BPM de metadatos de la canción actual (se volverá a buscar).
+
+        No se reaprende en esta reproducción: si el usuario lo olvidó es porque
+        no se fía; volverá a aprenderse la próxima vez que suene la canción.
+        """
+        track = self._track
+        track.metadata = None
+        track.metadata_pending = track.key is not None
+        track.metadata_rejected = False
+        track.disagree = 0
+        track.learn_samples.clear()
+        track.learned = None
+        track.learning_disabled = True
+        self.multiplier = 1.0
+        self._recompute()
+
     def tap(self) -> None:
         now = self._now()
         if self._taps and now - self._taps[-1] > 2.0:
@@ -244,6 +321,15 @@ class TempoController:
         else:
             self.multiplier = min(4.0, max(0.25, self.multiplier * factor))
         self._recompute()
+        # Corregir la octava de un BPM aprendido también corrige lo guardado.
+        track = self._track
+        relearn = track.learned is not None or (
+            track.metadata is not None and track.metadata.source == SOURCE_LEARNED and not track.metadata_rejected
+        )
+        if relearn and self.manual_bpm is None and self._bpm is not None:
+            track.learned = round(self._bpm, 1)
+            self._emit_learned(track.learned)
+            self._notify()
 
     def set_beats_per_bar(self, n: int) -> None:
         self.beats_per_bar = max(1, int(n))
@@ -260,6 +346,52 @@ class TempoController:
         self.half_beat_shift = not self.half_beat_shift
         self.clock.t0 += self.clock.period / 2
         self._notify()
+
+    # ------------------------------------------------------------ aprendizaje
+    def _can_learn(self) -> bool:
+        track = self._track
+        if track.key is None or track.metadata_pending or track.learned is not None or track.learning_disabled:
+            return False
+        if not self.auto_follow or self.manual_bpm is not None:
+            return False
+        if self.now_playing is None or not self.now_playing.is_playing:
+            return False
+        if track.metadata is None:
+            return True  # las APIs no tienen el BPM
+        # Un BPM aprendido antes que el audio contradice se puede reaprender.
+        return track.metadata_rejected and track.metadata.source == SOURCE_LEARNED
+
+    def _learn(self, res: AnalysisResult) -> None:
+        if res.bpm is None or res.confidence < LEARN_MIN_CONFIDENCE or not self._can_learn():
+            return
+        samples = self._track.learn_samples
+        if samples:
+            ref = statistics.median(samples[-LEARN_WINDOW:])
+            folded = fold_to_reference(res.bpm, ref, tolerance=0.03)
+            samples.append(folded if folded is not None else res.bpm)
+        else:
+            samples.append(res.bpm)
+        if len(samples) < LEARN_MIN_SAMPLES:
+            return
+        recent = samples[-LEARN_WINDOW:]
+        m = statistics.median(recent)
+        inliers = sum(abs(b - m) / m <= LEARN_TOLERANCE for b in recent)
+        if inliers / len(recent) < LEARN_MIN_INLIERS:
+            return
+        # Se guarda el BPM efectivo: si el usuario corrigió la octava con ×2/÷2, cuenta.
+        bpm = round(min(MAX_BPM, max(MIN_BPM, m * self.multiplier)), 1)
+        self._track.learned = bpm
+        self._emit_learned(bpm)
+        self._notify()
+
+    def _emit_learned(self, bpm: float) -> None:
+        np = self.now_playing
+        key = self._track.key
+        if np is None or key is None:
+            return
+        event = LearnedBpm(key, np.artist, np.title, bpm)
+        for fn in self._learn_listeners:
+            fn(event)
 
     # ------------------------------------------------------------------ lógica
     def _stable_analysis_bpm(self) -> float | None:
@@ -283,10 +415,11 @@ class TempoController:
         if meta is not None and not self._track.metadata_rejected:
             return meta.bpm * self.multiplier, meta.source
         if ana is not None:
-            if self._bpm is not None:
+            if self._analysis_base is not None:
                 # Evita saltos de octava entre estimaciones sucesivas.
-                folded = fold_to_reference(ana, self._bpm / self.multiplier, tolerance=0.03)
+                folded = fold_to_reference(ana, self._analysis_base, tolerance=0.03)
                 ana = folded if folded is not None else ana
+            self._analysis_base = ana
             return ana * self.multiplier, SOURCE_ANALYSIS
         if self._track.metadata_pending or self._track.key is None:
             # Mientras se busca, se mantiene el tempo anterior si lo había.

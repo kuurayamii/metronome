@@ -181,3 +181,15 @@ def test_listener_receives_views(ctl):
     ctl.add_listener(views.append)
     ctl.set_manual_bpm(100.0)
     assert views[-1].bpm == 100.0
+
+
+def test_double_works_when_following_analysis(ctl):
+    ctl.on_media(song())
+    ctl.on_metadata(("artist", "song"), None)
+    for b in (60.0, 60.1, 59.9, 60.0):
+        ctl.on_analysis(analysis(b))
+    assert ctl.bpm == pytest.approx(60.0, abs=0.2)
+    ctl.double()
+    assert ctl.bpm == pytest.approx(120.0, abs=0.4)
+    ctl.on_analysis(analysis(60.0))
+    assert ctl.bpm == pytest.approx(120.0, abs=0.4)  # se mantiene con nuevas estimaciones

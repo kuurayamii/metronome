@@ -57,7 +57,18 @@ python -m metronome_bpm
 | **½ pulso** | Desplaza el clic medio pulso si se enganchó al contratiempo. |
 | **Tempo manual + Fijar** | BPM fijo escrito a mano. "Volver a automático" lo quita. |
 | **Sincronía** | Ajuste fino en ms: positivo retrasa el clic, negativo lo adelanta. |
+| **Guardar BPM** | Recuerda el BPM actual para esta canción. Tiene prioridad sobre Deezer y GetSongBPM y sirve para corregirlos. |
+| **Olvidar BPM guardado** | Borra lo guardado o aprendido de esta canción y la vuelve a buscar. |
 | **Ajustes…** | Dispositivo a analizar, salida del clic y API key de GetSongBPM. |
+
+### BPM guardados y aprendidos
+
+- Si las APIs no tienen el BPM de una canción, la app **lo aprende del audio**: cuando el análisis lleva unos 20 s estable, lo guarda solo. La próxima vez que suene, el BPM estará disponible desde el primer segundo.
+- Si corriges la octava de un BPM aprendido con **×2** o **÷2**, se guarda la corrección.
+- Lo que guardas tú con **Guardar BPM** nunca se sobrescribe con lo aprendido.
+- Si olvidas el BPM de una canción, no se vuelve a aprender hasta la próxima vez que suene.
+- Las canciones se reconocen por artista y título limpios, así que un BPM guardado escuchando en Spotify también sirve en YouTube.
+- Todo se guarda en `bpm_library.sqlite3`, en el directorio de datos del usuario, separado de la caché de las APIs (`bpm_cache.sqlite3`).
 
 Los ajustes se guardan en el directorio de configuración del usuario y la caché de BPM en el de datos (vía `platformdirs`).
 
@@ -91,7 +102,7 @@ En Linux, quita `--collect-submodules winrt`.
 ## Limitaciones conocidas
 
 - Algunas apps no publican la sesión de medios (pocas). En ese caso el metrónomo sigue sólo el análisis del audio.
-- Deezer no tiene BPM para todas las canciones (devuelve 0), y puede encontrar otra versión. Si el audio contradice el BPM de forma persistente, el controlador pasa al análisis.
+- Deezer no tiene BPM para todas las canciones (devuelve 0), y puede encontrar otra versión. Si el audio contradice el BPM de forma persistente, el controlador pasa al análisis. Las canciones sin BPM se aprenden del audio la primera vez que suenan.
 - No se detecta el primer tiempo del compás: usa **Marcar 1**.
 - Las canciones con cambios de tempo fuertes o sin percusión (piano libre, ambient) son difíciles de seguir.
 - En Windows, si no suena nada, WASAPI deja de entregar audio. Es normal: la captura se reanuda sola.

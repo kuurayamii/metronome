@@ -24,6 +24,7 @@ from PySide6.QtWidgets import (
 from metronome_bpm import APP_DISPLAY_NAME
 from metronome_bpm.audio.click import BeatEvent
 from metronome_bpm.control.controller import ControllerView
+from metronome_bpm.lookup.library import SOURCE_LEARNED, SOURCE_USER
 from metronome_bpm.media.base import PlaybackStatus
 from metronome_bpm.ui.beat_indicator import BeatIndicator
 
@@ -132,6 +133,17 @@ class MainWindow(QMainWindow):
         manual_row.addWidget(set_manual)
         manual_row.addWidget(self.clear_manual_btn)
 
+        self.save_bpm_btn = QPushButton("Guardar BPM")
+        self.save_bpm_btn.setToolTip("Recuerda el BPM actual para esta canción (también si suena en otra app)")
+        self.save_bpm_btn.clicked.connect(app.save_current_bpm)
+        self.forget_bpm_btn = QPushButton("Olvidar BPM guardado")
+        self.forget_bpm_btn.setToolTip("Borra el BPM guardado o aprendido de esta canción y lo vuelve a buscar")
+        self.forget_bpm_btn.clicked.connect(app.forget_saved_bpm)
+        song_row = QHBoxLayout()
+        song_row.addWidget(self.save_bpm_btn)
+        song_row.addWidget(self.forget_bpm_btn)
+        song_row.addStretch()
+
         self.bar_combo = QComboBox()
         for label, n in _BAR_OPTIONS:
             self.bar_combo.addItem(label, n)
@@ -168,6 +180,8 @@ class MainWindow(QMainWindow):
         grid.addLayout(vol_row, 2, 1)
         grid.addWidget(QLabel("Sincronía:"), 3, 0)
         grid.addLayout(offset_row, 3, 1)
+        grid.addWidget(QLabel("Esta canción:"), 4, 0)
+        grid.addLayout(song_row, 4, 1)
 
         settings_btn = QPushButton("Ajustes…")
         settings_btn.clicked.connect(app.open_settings)
@@ -234,13 +248,21 @@ class MainWindow(QMainWindow):
             parts.append("metadatos: buscando…")
         elif v.metadata is not None:
             parts.append(f"{v.metadata.source}: {v.metadata.bpm:.1f}")
+        elif v.learned_bpm is not None:
+            parts.append(f"{SOURCE_LEARNED}: {v.learned_bpm:.1f}")
         elif np is not None and np.title:
             parts.append("sin BPM en la base de datos")
+        if v.learn_samples:
+            parts.append(f"aprendiendo del audio {min(v.learn_samples, v.learn_needed)}/{v.learn_needed}")
         if v.analysis_bpm is not None:
             parts.append(f"análisis: {v.analysis_bpm:.1f} ({v.analysis_confidence:.0%})")
         self.detail_label.setText("  ·  ".join(parts))
 
         self.clear_manual_btn.setEnabled(self.app.ctrl.manual_bpm is not None)
+        has_song = np is not None and bool(np.title.strip())
+        self.save_bpm_btn.setEnabled(has_song and v.bpm is not None)
+        saved = v.learned_bpm is not None or (v.metadata is not None and v.metadata.source in (SOURCE_USER, SOURCE_LEARNED))
+        self.forget_bpm_btn.setEnabled(has_song and saved)
         if not self.manual_spin.hasFocus() and v.bpm is not None:
             self.manual_spin.blockSignals(True)
             self.manual_spin.setValue(v.bpm)

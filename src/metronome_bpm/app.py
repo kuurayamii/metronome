@@ -21,8 +21,10 @@ from metronome_bpm.analysis.analyzer import StreamingAnalyzer
 from metronome_bpm.audio.capture import DEFAULT_SR, LoopbackCapture
 from metronome_bpm.audio.click import BeatEvent, ClickEngine
 from metronome_bpm.config import Settings, data_dir
-from metronome_bpm.control.controller import ControllerView, TempoController
+from metronome_bpm.control.controller import ControllerView, LearnedBpm, TempoController
+from metronome_bpm.lookup.base import LookupResult
 from metronome_bpm.lookup.cache import BpmCache
+from metronome_bpm.lookup.library import SOURCE_LEARNED, SOURCE_USER, BpmLibrary
 from metronome_bpm.lookup.service import BpmLookupService
 from metronome_bpm.media.base import NowPlaying, NullProvider
 from metronome_bpm.media.factory import create_provider
@@ -56,9 +58,11 @@ class MetronomeApp:
         self.engine = self._make_engine()
 
         self.media = create_provider()
+        self.library = BpmLibrary(data_dir() / "bpm_library.sqlite3")
         self.lookup = BpmLookupService(
             cache=BpmCache(data_dir() / "bpm_cache.sqlite3"),
             getsongbpm_key=settings.getsongbpm_api_key,
+            library=self.library,
         )
         self._tasks: list[asyncio.Future] = []
         self._lookup_task: asyncio.Future | None = None
@@ -68,6 +72,7 @@ class MetronomeApp:
         self.bridge.beat.connect(self._on_beat)
         self.bridge.error.connect(self.window.show_status)
         self.ctrl.add_listener(self._on_view)
+        self.ctrl.add_learn_listener(self._on_learned)
 
     # -------------------------------------------------------------- arranque
     def _make_engine(self) -> ClickEngine:
@@ -152,6 +157,34 @@ class MetronomeApp:
     def _on_beat(self, beat: BeatEvent) -> None:
         self.window.on_beat(beat, (beat.time - time.monotonic()) * 1000)
 
+    def _on_learned(self, learned: LearnedBpm) -> None:
+        if self.library.save(learned.artist, learned.title, learned.bpm, SOURCE_LEARNED):
+            log.info("BPM aprendido: %s - %s = %.1f", learned.artist, learned.title, learned.bpm)
+            self.window.show_status(f"BPM aprendido del audio y guardado: {learned.bpm:.1f} ({learned.title})")
+
+    # ------------------------------------------------- BPM guardados por el usuario
+    def save_current_bpm(self) -> None:
+        np = self.ctrl.now_playing
+        bpm = self.ctrl.bpm
+        if np is None or not np.title.strip() or bpm is None:
+            self.window.show_status("No hay ninguna canción con BPM que guardar")
+            return
+        bpm = round(bpm, 1)
+        self.library.save(np.artist, np.title, bpm, SOURCE_USER)
+        self.ctrl.apply_saved_bpm(np.track_key, LookupResult(bpm, SOURCE_USER, np.artist, np.title))
+        self.window.show_status(f"Guardado: {np.title} = {bpm:g} BPM")
+
+    def forget_saved_bpm(self) -> None:
+        np = self.ctrl.now_playing
+        if np is None or not np.title.strip():
+            return
+        self.library.delete(np.artist, np.title)
+        self.ctrl.reset_metadata()
+        if self._lookup_task is not None:
+            self._lookup_task.cancel()
+        self._lookup_task = asyncio.ensure_future(self._lookup(np))
+        self.window.show_status(f"BPM guardado olvidado: {np.title}")
+
     # ---------------------------------------------- acciones de la interfaz
     def set_auto_follow(self, auto: bool) -> None:
         self.settings.auto_follow = auto
@@ -190,7 +223,7 @@ class MetronomeApp:
             self._start_capture()
         if key != before[2]:
             old = self.lookup
-            self.lookup = BpmLookupService(cache=old.cache, getsongbpm_key=key)
+            self.lookup = BpmLookupService(cache=old.cache, getsongbpm_key=key, library=self.library)
             asyncio.ensure_future(old.aclose())
 
     def save_settings(self) -> None:
@@ -208,6 +241,7 @@ class MetronomeApp:
         await self.media.close()
         await self.lookup.aclose()
         self.lookup.cache.close()
+        self.library.close()
 
 
 def run_gui() -> int:
