@@ -249,6 +249,8 @@ def run_gui() -> int:
 
     qt_app = QApplication(sys.argv)
     qt_app.setApplicationName(APP_DISPLAY_NAME)
+    # En Linux enlaza la ventana con su entrada del menú (packaging/linux/metronomo-bpm.desktop).
+    qt_app.setDesktopFileName("metronomo-bpm")
     loop = qasync.QEventLoop(qt_app)
     asyncio.set_event_loop(loop)
 

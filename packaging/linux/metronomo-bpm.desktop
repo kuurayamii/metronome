@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=Metrónomo BPM
+GenericName=Metrónomo
+Comment=Metrónomo que sigue el tempo de la música que suena en el PC
+Exec=metronomo-bpm
+Icon=metronomo-bpm
+Terminal=false
+Categories=AudioVideo;Audio;Music;
+Keywords=metrónomo;metronome;bpm;tempo;ritmo;
