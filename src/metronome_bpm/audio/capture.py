@@ -23,8 +23,45 @@ DEFAULT_SR = 48000
 BLOCK = 1024
 
 
+_import_lock = threading.Lock()
+
+
+def _soundcard():
+    """Importa ``soundcard`` sin chocar con un COM ya inicializado.
+
+    En Windows, ``soundcard`` llama a ``CoInitializeEx`` al importarse y lanza
+    ``RuntimeError: Error 0x100000001`` si el hilo ya tenía COM inicializado en
+    el mismo modo (S_FALSE). Eso pasa en el hilo de captura tras ``_com_init`` y
+    puede pasar en el hilo principal si ``winrt`` (SMTC) ya inicializó COM. Por
+    eso la primera importación se hace en un hilo nuevo, que aún no tiene COM.
+    """
+    if sys.platform == "win32" and "soundcard" not in sys.modules:
+        with _import_lock:
+            if "soundcard" not in sys.modules:
+                errors: list[BaseException] = []
+
+                def _import() -> None:
+                    try:
+                        import soundcard  # noqa: F401
+                    except BaseException as exc:  # noqa: BLE001 - se relanza abajo
+                        errors.append(exc)
+
+                t = threading.Thread(target=_import, name="soundcard-import", daemon=True)
+                t.start()
+                t.join()
+                if errors:
+                    raise errors[0]
+    import soundcard
+
+    return soundcard
+
+
 def _com_init() -> None:
-    """WASAPI necesita COM inicializado en el hilo que graba."""
+    """WASAPI necesita COM inicializado en el hilo que graba.
+
+    Si el hilo ya lo tenía inicializado, ``CoInitializeEx`` devuelve S_FALSE y no
+    pasa nada: el código de retorno se ignora a propósito.
+    """
     if sys.platform == "win32":
         import ctypes
 
@@ -32,14 +69,14 @@ def _com_init() -> None:
 
 
 def list_loopback_devices() -> list[str]:
-    import soundcard as sc
+    sc = _soundcard()
 
     return [m.name for m in sc.all_microphones(include_loopback=True) if getattr(m, "isloopback", False)]
 
 
 def resolve_loopback(name: str | None):
     """Dispositivo loopback por nombre, o el de la salida predeterminada."""
-    import soundcard as sc
+    sc = _soundcard()
 
     if name:
         try:
@@ -78,8 +115,8 @@ class LoopbackCapture(threading.Thread):
 
     def run(self) -> None:
         try:
+            sc = _soundcard()  # antes de _com_init: ver _soundcard()
             _com_init()
-            import soundcard as sc
 
             warnings.filterwarnings("ignore", category=sc.SoundcardRuntimeWarning)
             mic = resolve_loopback(self.device_name)
