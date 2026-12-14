@@ -89,15 +89,38 @@ pytest
 
 Los tests usan audio sintético y respuestas HTTP simuladas, así que no necesitan tarjeta de sonido ni red. Se pueden ejecutar en WSL.
 
-### Ejecutable
+### Ejecutable e instaladores
 
-PyInstaller no compila de forma cruzada: genera el de Windows en Windows y el de Linux en Linux.
+Todo lo necesario está en `packaging/`. Se hace en dos pasos: PyInstaller genera la app en `dist/MetronomoBPM/` y después se empaqueta en un instalador. PyInstaller no compila de forma cruzada: el de Windows se genera en Windows (no en WSL) y el de Linux en Linux.
 
-```bash
-pyinstaller --name MetronomoBPM --windowed --paths src --collect-submodules winrt src/metronome_bpm/__main__.py
+**Windows**: necesita [Inno Setup](https://jrsoftware.org/isinfo.php) 6.3 o superior (`winget install JRSoftware.InnoSetup`).
+
+```powershell
+pip install -e ".[dev]"
+powershell -ExecutionPolicy Bypass -File packaging\windows\construir.ps1
 ```
 
-En Linux, quita `--collect-submodules winrt`.
+Genera `dist\MetronomoBPM-Setup-<versión>.exe`. Se instala por usuario sin pedir permisos de administrador, con entrada en el menú Inicio y desinstalador. Junto a `MetronomoBPM.exe` va `MetronomoBPM-cli.exe`, el mismo programa con consola, para los modos de diagnóstico (`MetronomoBPM-cli.exe --list-devices`).
+
+**Linux (Debian/Ubuntu)**: compila en la versión más antigua de Ubuntu o Debian que quieras soportar, porque el ejecutable necesita una glibc igual o más nueva.
+
+```bash
+sudo apt install libportaudio2 libpulse0 libxcb-cursor0 libxkbcommon-x11-0
+pip install -e ".[dev]"
+pyinstaller --noconfirm packaging/MetronomoBPM.spec
+bash packaging/linux/construir-deb.sh
+sudo apt install ./dist/metronomo-bpm_<versión>_amd64.deb
+```
+
+El paquete instala la app en `/opt/metronomo-bpm`, el comando `metronomo-bpm` y la entrada en el menú de aplicaciones.
+
+**Con GitHub Actions** (`.github/workflows/instaladores.yml`): al subir un tag `vX.Y.Z` se pasan los tests, se construyen los dos instaladores y se publican en una Release de GitHub. El tag tiene que coincidir con la versión de `pyproject.toml`. También se puede lanzar a mano desde la pestaña *Actions*; en ese caso los instaladores quedan como artefactos de la ejecución.
+
+```bash
+git tag v0.1.0 && git push origin v0.1.0
+```
+
+La versión se toma de `pyproject.toml`; súbela también en `src/metronome_bpm/__init__.py`. El icono está en `packaging/icono/icono.svg`; si lo cambias, regenera el `.png` y el `.ico` con `python packaging/icono/generar.py`.
 
 ## Limitaciones conocidas
 

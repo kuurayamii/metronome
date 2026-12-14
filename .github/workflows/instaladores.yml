@@ -1,0 +1,124 @@
+# Construye los instaladores de Windows y Linux.
+#
+# - Ejecución manual (pestaña Actions → Instaladores → Run workflow): deja los instaladores como
+#   artefactos descargables de la ejecución.
+# - Push de un tag vX.Y.Z: además crea la Release de GitHub con los dos instaladores adjuntos.
+#   El tag tiene que coincidir con la versión de pyproject.toml.
+name: Instaladores
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  PYTHON_VERSION: "3.13"
+
+jobs:
+  tests:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+      - name: Comprobar que el tag coincide con la versión
+        if: startsWith(github.ref, 'refs/tags/')
+        run: |
+          version=$(python -c "import tomllib; print(tomllib.load(open('pyproject.toml', 'rb'))['project']['version'])")
+          if [ "v$version" != "$GITHUB_REF_NAME" ]; then
+            echo "::error::El tag $GITHUB_REF_NAME no coincide con la versión $version de pyproject.toml"
+            exit 1
+          fi
+      - run: pip install -e ".[dev]"
+      - run: pytest -q
+
+  windows:
+    needs: tests
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+      - run: pip install -e ".[dev]"
+      - name: Instalar Inno Setup si falta
+        run: |
+          if (-not (Get-Command iscc.exe -ErrorAction SilentlyContinue) -and
+              -not (Test-Path "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe")) {
+            choco install innosetup -y --no-progress
+          }
+      - name: Compilar y crear el instalador
+        run: packaging\windows\construir.ps1
+      - name: Prueba de arranque
+        env:
+          QT_QPA_PLATFORM: offscreen
+        run: |
+          # La interfaz tiene que seguir viva a los 10 s (sin audio en el runner, degrada pero no se cierra).
+          $p = Start-Process dist\MetronomoBPM\MetronomoBPM-cli.exe -ArgumentList "-v" -PassThru `
+                 -RedirectStandardError arranque.log -RedirectStandardOutput arranque.out
+          Start-Sleep -Seconds 10
+          Get-Content arranque.log, arranque.out
+          if ($p.HasExited) { throw "La app se cerró con código $($p.ExitCode)" }
+          Stop-Process -Id $p.Id
+      - uses: actions/upload-artifact@v4
+        with:
+          name: instalador-windows
+          path: dist/MetronomoBPM-Setup-*.exe
+          if-no-files-found: error
+
+  linux:
+    needs: tests
+    # La versión más antigua soportada: el ejecutable necesita una glibc igual o más nueva que la del
+    # sistema donde se compila.
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+      - name: Librerías del sistema
+        # PortAudio para sounddevice y las librerías xcb que necesita Qt, para que PyInstaller las incluya.
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends libportaudio2 libpulse0 libegl1 \
+            libxcb-cursor0 libxkbcommon-x11-0 libxcb-icccm4 libxcb-image0 libxcb-keysyms1 \
+            libxcb-render-util0 libxcb-shape0 libxcb-xkb1
+      - run: pip install -e ".[dev]"
+      - run: pyinstaller --noconfirm packaging/MetronomoBPM.spec
+      - name: Prueba de arranque
+        env:
+          QT_QPA_PLATFORM: offscreen
+        run: |
+          # La interfaz tiene que seguir viva a los 10 s: timeout la corta y devuelve 124.
+          set +e
+          timeout 10 dist/MetronomoBPM/MetronomoBPM -v
+          codigo=$?
+          if [ $codigo -ne 124 ]; then echo "::error::La app se cerró con código $codigo"; exit 1; fi
+      - run: bash packaging/linux/construir-deb.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: instalador-linux
+          path: dist/*.deb
+          if-no-files-found: error
+
+  release:
+    if: startsWith(github.ref, 'refs/tags/')
+    needs: [windows, linux]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: instaladores
+          merge-multiple: true
+      - name: Crear la Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "$GITHUB_REF_NAME" instaladores/* \
+            --repo "$GITHUB_REPOSITORY" --title "$GITHUB_REF_NAME" --generate-notes

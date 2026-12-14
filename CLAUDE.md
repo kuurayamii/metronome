@@ -13,8 +13,12 @@ uv venv -p 3.13 .venv && uv pip install -p .venv -e ".[dev]"   # o: python -m ve
 .venv/bin/pytest "tests/test_controller.py::test_tap_tempo"   # un test
 .venv/bin/python -m metronome_bpm                             # interfaz
 .venv/bin/python -m metronome_bpm --list-devices | --debug-media | --debug-capture [--device X] [--seconds N]
-pyinstaller --name MetronomoBPM --windowed --paths src --collect-submodules winrt src/metronome_bpm/__main__.py
+pyinstaller --noconfirm packaging/MetronomoBPM.spec           # app en dist/MetronomoBPM/
+bash packaging/linux/construir-deb.sh                         # .deb (Linux, tras PyInstaller)
+powershell -File packaging\windows\construir.ps1              # PyInstaller + instalador Inno Setup (Windows)
 ```
+
+**Empaquetado** (`packaging/`): el `.spec` incluye a mano los `.h` de `soundcard` (su hook falla si la máquina que compila no carga libpulse) y quita las partes de Qt que entran por plugins sin usar (Quick, QML, PDF, teclado virtual). Si la app empieza a usar alguna, quítala de `QT_SOBRANTE`. La versión del instalador sale de `pyproject.toml`. `.github/workflows/instaladores.yml` construye los dos instaladores y crea la Release al subir un tag `vX.Y.Z`.
 
 No hay linter ni formateador configurado.
 
